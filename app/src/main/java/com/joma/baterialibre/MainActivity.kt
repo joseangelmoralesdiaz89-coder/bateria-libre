@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                   val s = if (st.netWatts >= 0f) "+" else ""
                   Text("$s${"%.2f".format(st.netWatts)} W", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = if (st.netWatts >= 0f) ok else warn)
-                  Text("${if (st.netCurrentMa >= 0) "Cargando neto" else "Descargando neto"} · ${st.pluggedLabel}", color = Color(0xFFCBD5E1))
+                  Text("${if (st.pluggedLabel != "Sin cable") "Cargando neto" else "Descargando"} · ${st.pluggedLabel}", color = Color(0xFFCBD5E1))
                   Text("${st.percentage}% · ${st.etaText}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
                 }
               }

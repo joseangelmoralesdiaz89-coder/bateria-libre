@@ -14,7 +14,7 @@ object BatteryStore {
   private var peakIn = 0f; private var peakOut = 0f; private const val CAP_MAH = 4800f
   private fun readSysfsMa(p: String): Int? = try {
     val v = File(p).readText().trim().toLong(); val ma = if (abs(v) > 200_000) (v / 1000L).toInt() else v.toInt()
-    if (abs(ma) in 1..15000) ma else null
+    if (abs(ma) in 1..25000) ma else null
   } catch (_: Exception) { null }
   fun hasUsagePermission(c: Context): Boolean {
     val u = c.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager; val e = System.currentTimeMillis()
@@ -36,7 +36,7 @@ object BatteryStore {
     val bm = c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
     val pct = it.getIntExtra(BatteryManager.EXTRA_LEVEL, 0); val st = it.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
     val pl = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-    val plLbl = when (pl) { BatteryManager.BATTERY_PLUGGED_AC -> "AC"; BatteryManager.BATTERY_PLUGGED_USB -> "USB"; BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Inalámbrica"; else -> "Batería" }
+    val plLbl = when (pl) { BatteryManager.BATTERY_PLUGGED_AC -> "AC"; BatteryManager.BATTERY_PLUGGED_USB -> "USB"; BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Inalámbrica"; else -> "Sin cable" }
     val temp = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
     val mv = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0); val v = if (mv > 0) mv / 1000f else 3.85f
     val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
