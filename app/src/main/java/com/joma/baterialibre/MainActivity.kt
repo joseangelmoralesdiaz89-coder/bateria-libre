@@ -36,6 +36,9 @@ class MainActivity : ComponentActivity() {
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Mini("Neto", "${st.netCurrentMa} mA", Modifier.weight(1f)); Mini("Voltaje", "${"%.2f".format(st.voltageV)} V", Modifier.weight(1f)); Mini("Temp", "${"%.1f".format(st.tempC)} °C", Modifier.weight(1f))
               }
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Mini("Pico carga", "+${"%.2f".format(st.peakChargeWatts)} W", Modifier.weight(1f)); Mini("Pico descarga", "-${"%.2f".format(st.peakDischargeWatts)} W", Modifier.weight(1f))
+              }
               Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().height(150.dp)) {
                 Canvas(Modifier.fillMaxSize().padding(12.dp)) {
                   val pts = if (st.historyWatts.size >= 2) st.historyWatts else listOf(0f, st.netWatts)

@@ -13,8 +13,9 @@ data class BatteryTelemetry(
 object BatteryStore {
   private val _state = MutableStateFlow(BatteryTelemetry()); val state = _state.asStateFlow()
   private val samples = ArrayDeque<Float>(); private val drainSamples = ArrayDeque<Int>()
+  private val counterWindow = ArrayDeque<Pair<Long, Int>>()
+  private var cachedApps: List<AppUsageItem> = emptyList(); private var lastAppsMs = 0L
   private var peakIn = 0f; private var peakOut = 0f
-  private var lastCounterMah = -1; private var lastCounterMs = 0L
   private fun readSysfsMa(name: String): Int? {
     val dirs = File("/sys/class/power_supply").listFiles() ?: return null
     for (d in dirs) {
@@ -29,20 +30,31 @@ object BatteryStore {
     }
     return null
   }
+  private fun normProp(bm: BatteryManager, prop: Int): Int? {
+    val raw = runCatching { bm.getIntProperty(prop) }.getOrNull() ?: return null
+    if (raw == Int.MIN_VALUE || raw == 0) return null
+    val x = raw / 1000
+    val ma = if (abs(x) > 25000) raw / 1_000_000 else x
+    return if (abs(ma) in 1..25000) ma else null
+  }
   fun hasUsagePermission(c: Context): Boolean {
     val u = c.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager; val e = System.currentTimeMillis()
     return !u.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, e - 86_400_000, e).isNullOrEmpty()
   }
-  private fun topApps(c: Context): List<AppUsageItem> {
+  private fun topAppsCached(c: Context): List<AppUsageItem> {
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastAppsMs < 60_000L && cachedApps.isNotEmpty()) return cachedApps
+    lastAppsMs = now
     if (!hasUsagePermission(c)) return emptyList()
     val u = c.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager; val e = System.currentTimeMillis()
-    val s = u.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, e - 86_400_000, e) ?: return emptyList()
+    val s = u.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, e - 86_400_000, e) ?: return cachedApps
     val pm = c.packageManager
-    return s.filter { it.totalTimeInForeground > 60_000 }.groupBy { it.packageName }.map { (pkg, list) ->
+    cachedApps = s.filter { it.totalTimeInForeground > 60_000 }.groupBy { it.packageName }.map { (pkg, list) ->
       val m = list.sumOf { it.totalTimeInForeground } / 60_000
       val lbl = try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: PackageManager.NameNotFoundException) { pkg }
       AppUsageItem(lbl, pkg, m, (m * 4.5f).toInt())
     }.sortedByDescending { it.minutes }.take(10)
+    return cachedApps
   }
   fun update(c: Context) {
     val it = c.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
@@ -55,50 +67,52 @@ object BatteryStore {
     val temp = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
     val mv = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0); val v = if (mv > 0) mv / 1000f else 3.85f
     val cycles = runCatching { it.getIntExtra("cycle_count", 0) }.getOrDefault(0)
-    val rawCounter = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+    val rawCounter = runCatching { bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) }.getOrDefault(Long.MIN_VALUE)
     val counterMah = if (rawCounter != Long.MIN_VALUE && rawCounter > 0L) (rawCounter / 1000L).toInt() else 0
-    val rawApi = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-    var src = "CURRENT_NOW"
-    var ma = 0
-    if (rawApi != Int.MIN_VALUE && rawApi != 0) {
-      val x = rawApi / 1000
-      ma = if (abs(x) > 25000) rawApi / 1_000_000 else x
-    } else {
-      val sys = readSysfsMa("current_now")
-      if (sys != null) { ma = sys; src = "sysfs" }
-      else {
-        val now = SystemClock.elapsedRealtime()
-        if (counterMah > 0 && lastCounterMah > 0 && now > lastCounterMs) {
-          val hours = (now - lastCounterMs) / 3_600_000.0
-          ma = ((counterMah - lastCounterMah) / hours).toInt()
-          src = "delta_counter"
-        }
-      }
+    val nowMs = SystemClock.elapsedRealtime()
+    if (counterMah > 0) {
+      counterWindow.addLast(nowMs to counterMah)
+      while (counterWindow.size > 2 && nowMs - counterWindow.first().first > 120_000L) counterWindow.removeFirst()
     }
-    if (counterMah > 0) { lastCounterMah = counterMah; lastCounterMs = SystemClock.elapsedRealtime() }
+    var src = "CURRENT_NOW"
+    var ma = normProp(bm, BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: run {
+      src = "CURRENT_AVG"; normProp(bm, BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+    } ?: run {
+      src = "sysfs"; readSysfsMa("current_now")
+    } ?: run {
+      src = "delta_mah"
+      if (counterWindow.size >= 2) {
+        val (t0, c0) = counterWindow.first(); val (t1, c1) = counterWindow.last()
+        val dtH = (t1 - t0) / 3_600_000.0
+        if (dtH > 0.002 && c1 != c0) ((c1 - c0) / dtH).toInt() else null
+      } else null
+    } ?: run { src = "bloqueado"; 0 }
+    if (pl == 0 && st == BatteryManager.BATTERY_STATUS_DISCHARGING && ma > 0) ma = -ma
+    if (st == BatteryManager.BATTERY_STATUS_CHARGING && ma < 0) ma = abs(ma)
     val w = (ma / 1000f) * v
     if (pl == 0 && ma < 0) { if (drainSamples.size >= 30) drainSamples.removeFirst(); drainSamples.addLast(abs(ma)) }
     val base = if (drainSamples.isNotEmpty()) drainSamples.average().toInt() else 0
     if (w > peakIn) peakIn = w; if (w < 0f && abs(w) > peakOut) peakOut = abs(w)
     val capEst = if (counterMah > 0 && pct > 0) (counterMah * 100 / pct).coerceAtLeast(counterMah) else 4800
     val eta = when {
-      st == BatteryManager.BATTERY_STATUS_FULL -> "Completa (100%)"
-      abs(ma) >= 20 && ma > 0 -> { val h = (capEst * ((100 - pct) / 100f)) / ma; "Carga en ${h.toInt()}h ${((h - h.toInt()) * 60).toInt()}m" }
-      abs(ma) >= 20 && ma < 0 -> { val h = (capEst * (pct / 100f)) / abs(ma); "Descarga ~${h.toInt()}h ${((h - h.toInt()) * 60).toInt()}m" }
-      pl != 0 -> "Enchufado · flujo neto bajo"
+      st == BatteryManager.BATTERY_STATUS_FULL && ma >= 0 -> "Completa (100%)"
+      abs(ma) >= 20 && ma > 0 -> { val min = (((capEst * ((100 - pct) / 100f)) / ma) * 60f).toInt(); "Carga en ${min / 60}h ${min % 60}m" }
+      abs(ma) >= 20 && ma < 0 -> { val min = (((capEst * (pct / 100f)) / abs(ma)) * 60f).toInt(); "Quedan ${min / 60}h ${min % 60}m" }
+      src == "bloqueado" -> "ROM bloquea mA (usa delta)"
+      pl != 0 -> "Enchufado · flujo bajo"
       else -> "En reposo"
     }
     if (samples.size >= 60) samples.removeFirst(); samples.addLast(w)
     _state.value = BatteryTelemetry(
       pct, ma, maxOf(0, ma), if (ma < 0) abs(ma) else 0, base, v, w, peakIn, peakOut, temp, cycles, counterMah,
-      plLbl, stLbl, eta, src, samples.toList(), topApps(c), hasUsagePermission(c)
+      plLbl, stLbl, eta, src, samples.toList(), topAppsCached(c), hasUsagePermission(c)
     )
   }
   fun resetPeak() { peakIn = 0f; peakOut = 0f; _state.value = _state.value.copy(peakChargeWatts = 0f, peakDischargeWatts = 0f) }
 }
 class BatteryMonitorService : Service() {
   private val h = Handler(Looper.getMainLooper())
-  private val r = object : Runnable { override fun run() { BatteryStore.update(this@BatteryMonitorService); h.postDelayed(this, 1500) } }
+  private val r = object : Runnable { override fun run() { BatteryStore.update(this@BatteryMonitorService); h.postDelayed(this, 2000) } }
   override fun onCreate() {
     super.onCreate(); val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     nm.createNotificationChannel(NotificationChannel("bat", "Monitor", NotificationManager.IMPORTANCE_LOW))
